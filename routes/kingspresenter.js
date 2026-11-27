@@ -68,6 +68,13 @@ const KC_TOKEN_URL = env("KP_KC_TOKEN_URL") || "https://connect.kingsch.at/devel
 const KC_PROFILE_URL = env("KP_KC_PROFILE_URL") || "https://connect.kingsch.at/developer/api/user/profile";
 const KC_LOGIN_URL = "https://accounts.kingschat.online/log-in";
 const SITE_URL = (env("KP_SITE_URL", "NMM_SITE_URL") || "").replace(/\/+$/, "");
+// The KingsPresenter website, whose admin page signs in with KingsChat: a sign-in begun with
+// ?for=admin on the callback goes back to <KP_ADMIN_SITE_URL>/admin/auth/kingschat with a
+// one-time ticket, which that site's server swaps for who signed in (POST /kp/auth/identify).
+// The site decides who is an administrator. Unset: no sign-in goes to a website.
+const ADMIN_SITE_URL = (env("KP_ADMIN_SITE_URL") || "").replace(/\/+$/, "");
+// Marks a ticket made for the admin website: it names who signed in, and gives no tokens.
+const ADMIN_TICKET = "for:admin";
 
 const ACCESS_TTL = Number(env("KP_ACCESS_TTL_SECONDS") || 3600);
 // How many devices (computers and phones) one account may be signed in on at once; 0: no
@@ -984,8 +991,18 @@ module.exports = function kingsPresenterRoutes({ openai = null } = {}) {
     res.setHeader("Referrer-Policy", "no-referrer");
     const code = codeSent(req);
     if (!code) return res.status(400).send(callbackPage({ status: false, error: "missing_code" }));
+    const forAdmin = req.query.for === "admin";
+    if (forAdmin && !ADMIN_SITE_URL) return res.status(400).send(callbackPage({ status: false, error: "admin_site_off", message: "Signing in to the admin website is not set up on this server (KP_ADMIN_SITE_URL)." }));
     const kc = await kingsChatUser({ code });
     if (kc.error) return res.status(kc.error[0]).send(callbackPage({ status: false, error: kc.error[1] }));
+    // The admin website's sign-in: no device and no tokens, only a ticket naming the person,
+    // handed back to that one site (never to an address the request names).
+    if (forAdmin) {
+      const ticket = crypto.randomBytes(32).toString("base64url");
+      await q(`INSERT INTO signin_tickets (ticket_hash, user_id, page_token_hash, expires_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4::int))`,
+        [sha256(ticket), kc.userId, ADMIN_TICKET, TICKET_SECONDS]);
+      return res.redirect(303, `${ADMIN_SITE_URL}/admin/auth/kingschat?ticket=${encodeURIComponent(ticket)}`);
+    }
     let out;
     try {
       out = await issue(kc.userId, { deviceKind: clean(req.query.kind, 20) || "phone", deviceName: clean(req.query.device, 120), userAgent: req.get("user-agent") });
@@ -1006,7 +1023,7 @@ module.exports = function kingsPresenterRoutes({ openai = null } = {}) {
     const ticket = clean(req.body?.ticket, 200);
     if (!ticket) return fail(res, 400, "missing_ticket", "Provide the `ticket` from the sign-in page.");
     await q(`DELETE FROM signin_tickets WHERE expires_at < now()`);
-    const row = await q1(`DELETE FROM signin_tickets WHERE ticket_hash = $1 AND expires_at > now() RETURNING user_id, page_token_hash`, [sha256(ticket)]);
+    const row = await q1(`DELETE FROM signin_tickets WHERE ticket_hash = $1 AND expires_at > now() AND page_token_hash IS DISTINCT FROM $2 RETURNING user_id, page_token_hash`, [sha256(ticket), ADMIN_TICKET]);
     if (!row) return fail(res, 401, "invalid_ticket", "That sign-in has expired or was used already. Sign in again.");
     if (row.page_token_hash) {
       const gone = await q1(`DELETE FROM refresh_tokens WHERE token_hash = $1 RETURNING device_id`, [row.page_token_hash]);
@@ -1017,6 +1034,19 @@ module.exports = function kingsPresenterRoutes({ openai = null } = {}) {
       out = await issue(row.user_id, { deviceId: req.body?.deviceId, deviceName: req.body?.deviceName, deviceKind: req.body?.deviceKind || "desktop", userAgent: req.get("user-agent") });
     } catch (err) { return limited(res, err); }
     ok(res, out);
+  }));
+
+  // The admin website's server: who signed in with the ticket the callback gave it. Once, and
+  // only a ticket made for the admin website; no tokens are made.
+  router.post("/kp/auth/identify", ...app, asyncHandler(async (req, res) => {
+    const ticket = clean(req.body?.ticket, 200);
+    if (!ticket) return fail(res, 400, "missing_ticket", "Provide the `ticket` from the sign-in.");
+    await q(`DELETE FROM signin_tickets WHERE expires_at < now()`);
+    const row = await q1(`DELETE FROM signin_tickets WHERE ticket_hash = $1 AND expires_at > now() AND page_token_hash = $2 RETURNING user_id`, [sha256(ticket), ADMIN_TICKET]);
+    if (!row) return fail(res, 401, "invalid_ticket", "That sign-in has expired or was used already. Sign in again.");
+    const user = await getUserById(row.user_id);
+    if (!user) return fail(res, 401, "invalid_ticket", "That account no longer exists.");
+    ok(res, { user: { id: user.id, username: user.username, name: user.name } });
   }));
 
   // A new access token for a refresh token, which is used up and replaced.

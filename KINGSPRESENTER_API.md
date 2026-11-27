@@ -92,6 +92,7 @@ Success: `{ "status": true, … }`. Failure: `{ "status": false, "error": "<code
 | `GET /kp/config` | `{ kingschat: { clientId, loginUrl, redirectUri }, relays: [{ name, url, region }] }` |
 | `POST /kp/auth/kingschat`, `/kp/auth/refresh`, `/kp/auth/logout` | Above |
 | `/kp/auth/kingschat/callback`, `POST /kp/auth/ticket` | KingsChat's redirect and the desktop's ticket (above) |
+| `/kp/auth/kingschat/callback?for=admin`, `POST /kp/auth/identify { ticket }` | The admin website's KingsChat sign-in: the callback sends the browser to `<KP_ADMIN_SITE_URL>/admin/auth/kingschat?ticket=…` (no device, no tokens); that site's server, with the app key, swaps the ticket once for `{ user: { id, username, name } }` and decides who is an administrator. Off unless `KP_ADMIN_SITE_URL` is set |
 | `GET /kp/me` | `{ user }` |
 | `GET /kp/devices` | The computers and phones signed in: `{ devices: [{ id, name, kind, lastSeen, signedIn, current }], signedIn, max }` |
 | `DELETE /kp/devices/:id` | Signs that device out and forgets it |

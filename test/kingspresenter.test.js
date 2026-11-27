@@ -60,7 +60,7 @@ test.before(async () => {
   // The API's .env is not read (KP_SKIP_ENV_FILE), and the database is set outright.
   Object.assign(process.env, {
     KP_SKIP_ENV_FILE: "1", KINGSPRESENTER_DATABASE_URL: DB_URL, KP_DATABASE_URL: DB_URL, KP_KC_CLIENT_ID: "test-client", KP_KC_CLIENT_SECRET: "shh", KP_KC_LEGACY_CLIENT_IDS: "old-client", KP_KC_API_KEY: "kc-project-key", KP_KC_TOKEN_URL: `${kc}/token`, KP_KC_PROFILE_URL: `${kc}/profile`,
-    KP_API_KEY: "app-key", KP_RELAY_KEY: "relay-key", KP_MEDIA_DIR: MEDIA, KP_RELAY_URL: "wss://relay.test", KP_SITE_URL: "http://localhost:3000",
+    KP_API_KEY: "app-key", KP_RELAY_KEY: "relay-key", KP_MEDIA_DIR: MEDIA, KP_RELAY_URL: "wss://relay.test", KP_SITE_URL: "http://localhost:3000", KP_ADMIN_SITE_URL: "https://site.test",
     KP_RELEASES_DIR: RELEASES, KP_SONG_AUDIO_DIR: SONG_AUDIO, KP_UPDATE_UPLOAD_KEY: "upload-key", KP_SUMMARY_MAX_CHARS: "5000",
   });
   delete process.env.KP_TOKEN_SECRET;
@@ -226,6 +226,29 @@ test("KingsChat's redirect to this API: a phone's sign-in view is handed its tok
   assert.equal(bad.status, 502);
   assert.match(await bad.text(), /did not work/);
   assert.equal((await fetch(`${base}/kp/auth/kingschat/callback`)).status, 400);
+});
+
+test("the admin website's sign-in: back to that site with a ticket that names the person once, and makes no device or tokens", async () => {
+  const before = (await call("GET", "/kp/devices", { token: auth.accessToken })).json.devices.length;
+  const r = await fetch(`${base}/kp/auth/kingschat/callback?for=admin`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "code=good-code", redirect: "manual" });
+  assert.equal(r.status, 303);
+  const to = new URL(r.headers.get("location"));
+  assert.equal(`${to.origin}${to.pathname}`, "https://site.test/admin/auth/kingschat", "only the configured site, never one the request names");
+  const ticket = to.searchParams.get("ticket");
+  assert.ok(ticket);
+  assert.equal((await call("GET", "/kp/devices", { token: auth.accessToken })).json.devices.length, before, "no device for the admin sign-in");
+  assert.equal((await call("POST", "/kp/auth/identify", { body: { ticket }, key: null })).status, 401, "the app key is needed");
+  assert.equal((await call("POST", "/kp/auth/ticket", { body: { ticket } })).json.error, "invalid_ticket", "an admin ticket gives no tokens");
+  const who = await call("POST", "/kp/auth/identify", { body: { ticket } });
+  assert.equal(who.status, 200);
+  assert.equal(who.json.user.username, "pastor_ade");
+  assert.equal(who.json.accessToken, undefined);
+  assert.equal((await call("POST", "/kp/auth/identify", { body: { ticket } })).json.error, "invalid_ticket", "once only");
+  // A desktop ticket is not an admin ticket.
+  const page = await fetch(`${base}/kp/auth/kingschat/callback`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "code=good-code" });
+  const data = JSON.parse((await page.text()).match(/var d=(\{.*?\});try/)[1]);
+  assert.equal((await call("POST", "/kp/auth/identify", { body: { ticket: data.ticket } })).json.error, "invalid_ticket");
+  assert.equal((await call("POST", "/kp/auth/ticket", { body: { ticket: data.ticket, deviceName: "Test" } })).status, 200, "and it still works for the desktop");
 });
 
 test("a sign-in finished in a browser: the desktop app collects its tokens with the page's ticket, once, and the page's own tokens are retired", async () => {
