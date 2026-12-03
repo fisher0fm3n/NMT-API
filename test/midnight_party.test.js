@@ -23,6 +23,7 @@ const PROFILES = {
   "femi-code": { profile: { id: "kc-femi", name: "Femi Bello", username: "femi", email: "femi@example.test", phoneNumber: "+2348000000003" } },
   "mary-code": { profile: { id: "kc-mary", user: { username: "maryj", name: "Mary Jane Okoro Ade", firstName: "Mary Jane", lastName: "Okoro Ade" } } },
   "uche-code": { profile: { id: "kc-uche", name: "Uche", username: "uche" } },
+  "bola-code": { profile: { id: "kc-bola", name: "Bola Ige", username: "bola" } },
 };
 const kcMessages = [];
 const kcSelf = "kc-project";
@@ -111,6 +112,8 @@ test.before(async () => {
     MIDNIGHTPARTY_KC_TOKEN_URL: `${kc}/token`, MIDNIGHTPARTY_KC_PROFILE_URL: `${kc}/profile`, MIDNIGHTPARTY_KC_MESSAGES_URL: `${kc}/messages`,
     MIDNIGHTPARTY_SITE_URL: "https://party.example", MIDNIGHTPARTY_KINGSPASS_URL: `http://127.0.0.1:${kingspassServer.address().port}/api/`,
     MIDNIGHTPARTY_KINGSPASS_EVENT_TOKEN: "event-token",
+    // Off unless it's on: these tests check the message too. The last test turns it off.
+    MIDNIGHTPARTY_KC_MESSAGES: "on",
   });
   delete process.env.MIDNIGHTPARTY_TOKEN_SECRET;
   delete process.env.MIDNIGHTPARTY_KINGSPASS_TICKET_ID;
@@ -386,4 +389,19 @@ test("KingsChat's names are offered whole, and KingsPass gets the title and name
   const pick = ({ title, firstname, lastname }) => ({ title, firstname, lastname });
   assert.deepEqual(pick(kpFor("kc-mary")[0].fields), { title: "Sis.", firstname: "Mary Jane", lastname: "Okoro Ade" });
   assert.deepEqual(pick(kpFor("kc-uche")[0].fields), { title: "Dr.", firstname: "Uche", lastname: "Nwosu" });
+});
+
+test("without MIDNIGHTPARTY_KC_MESSAGES=on, the pass is issued and no message is sent", async () => {
+  delete process.env.MIDNIGHTPARTY_KC_MESSAGES;
+  try {
+    await join("bola-code");
+    await until(async () => (await row("kc-bola"))?.message_status === "skipped", "the skip");
+    const g = await row("kc-bola");
+    assert.equal(g.pass_status, "issued");
+    assert.match(g.message_error, /messages are off/);
+    assert.equal(messagesTo("kc-bola").length, 0);
+    assert.equal((await api("GET", "/midnightparty/config")).json.messages, false);
+  } finally {
+    process.env.MIDNIGHTPARTY_KC_MESSAGES = "on";
+  }
 });

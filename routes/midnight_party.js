@@ -1,7 +1,8 @@
 // routes/midnight_party.js
 // The New Jerusalem: Dec 6th Midnight Party Celebration (New Media Ministries): the service behind
 // its invitation site. A guest accepts with KingsChat; the service keeps them in the `midnightparty`
-// database, issues their pass on KingsPass, and tells them on KingsChat once it is out.
+// database and issues their pass on KingsPass. (It can also tell them on KingsChat once the pass is
+// out, but that is off unless MIDNIGHTPARTY_KC_MESSAGES=on.)
 //
 // Model (database `midnightparty`, Postgres; its tables are made on first use)
 //   guests     one row per KingsChat account: who they are, their KingsPass pass (issued once: the
@@ -44,8 +45,9 @@ const KC_TOKEN_URL = env("MIDNIGHTPARTY_KC_TOKEN_URL") || "https://connect.kings
 const KC_PROFILE_URL = env("MIDNIGHTPARTY_KC_PROFILE_URL") || "https://connect.kingsch.at/developer/api/user/profile";
 const KC_MESSAGES_URL = env("MIDNIGHTPARTY_KC_MESSAGES_URL") || "https://connect.kingsch.at/developer/api/messages";
 const KC_LOGIN_URL = "https://accounts.kingschat.online/log-in";
-// MIDNIGHTPARTY_KC_MESSAGES=off stops the message; without the api-key there is none either.
-const messagesOn = () => (env("MIDNIGHTPARTY_KC_MESSAGES") || "on").toLowerCase() !== "off" && !!KC_API_KEY;
+// Guests get no KingsChat message: their pass is on KingsPass. MIDNIGHTPARTY_KC_MESSAGES=on turns
+// the pass message back on (it needs the api-key too).
+const messagesOn = () => (env("MIDNIGHTPARTY_KC_MESSAGES") || "off").toLowerCase() === "on" && !!KC_API_KEY;
 const KC_TIMEOUT_MS = 15000;
 // The invitation site, e.g. https://midnightparty.example (the link in the KingsChat message).
 const SITE_URL = (env("MIDNIGHTPARTY_SITE_URL") || "").replace(/\/+$/, "");
@@ -289,7 +291,7 @@ const KC_TEXT_LIMIT = 1000; // bytes: KingsChat turns a longer text into a file
 
 /** One KingsChat message, sent as the project's own profile: { ok, messageId } or { ok: false, error, skipped? }. */
 async function sendKcMessage(recipientId, text, label = "") {
-  if (!messagesOn()) return { ok: false, skipped: true, error: KC_API_KEY ? "messages turned off (MIDNIGHTPARTY_KC_MESSAGES=off)" : "no KingsChat api-key (MIDNIGHTPARTY_KC_API_KEY)" };
+  if (!messagesOn()) return { ok: false, skipped: true, error: KC_API_KEY ? "messages are off (MIDNIGHTPARTY_KC_MESSAGES isn't on)" : "no KingsChat api-key (MIDNIGHTPARTY_KC_API_KEY)" };
   let body = text;
   while (Buffer.byteLength(body, "utf8") > KC_TEXT_LIMIT) body = body.slice(0, -20);
   const tag = `[midnightparty] KingsChat message${label ? ` ${label}` : ""}`;

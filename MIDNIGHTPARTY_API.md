@@ -3,7 +3,8 @@
 The service behind the invitation site for *The New Jerusalem: Dec 6th Midnight Party
 Celebration* (New Media Ministries). A guest accepts with KingsChat; this service keeps them in
 the `midnightparty` database, issues their pass on KingsPass (event 1984, ticket 2624 "Dec 6th
-Midnight Party"), and sends them one KingsChat message once the pass is out.
+Midnight Party"). Guests get no KingsChat message; one can be turned on
+(`MIDNIGHTPARTY_KC_MESSAGES=on`).
 
 Code: `routes/midnight_party.js`. Database: `midnightparty` on the main Postgres server
 (102.219.189.166). Its tables, `guests` and `settings`, are made on first use. Tests:
@@ -16,8 +17,8 @@ KingsPass).
 | --- | --- |
 | `MIDNIGHTPARTY_DATABASE_URL` | `postgres://midnightparty:PASSWORD@localhost:5432/midnightparty`: the database's own user, `midnightparty` (not a superuser; it owns `guests`). Use `localhost` on the database server itself, else `102.219.189.166` from a host its `pg_hba.conf` lets in. Unset: the shared `PCO_FN_DB_*` settings with the database `midnightparty` |
 | `MIDNIGHTPARTY_KC_CLIENT_ID` | The site's KingsChat client (default `9b8f955e-bdf8-4e8c-aa65-c99a93a5dc5a`) |
-| `MIDNIGHTPARTY_KC_API_KEY` | The api-key of that KingsChat project: sent when reading profiles, and the message goes out as the project's own KingsChat profile with it. Without it, no message is sent (`skipped`) |
-| `MIDNIGHTPARTY_KC_MESSAGES` (on) | `off` stops the message |
+| `MIDNIGHTPARTY_KC_API_KEY` | The api-key of that KingsChat project: sent when reading profiles, and, if messages are on, the message goes out as the project's own KingsChat profile with it |
+| `MIDNIGHTPARTY_KC_MESSAGES` (off) | `on` sends guests the KingsChat message below once their pass is issued. Off, none is sent (`skipped`) |
 | `MIDNIGHTPARTY_SITE_URL` | The invitation site, e.g. `https://midnightparty.example`: the link in the message and `/config`'s `redirectUri` |
 | `MIDNIGHTPARTY_KINGSPASS_URL` (`https://kingspass.org`) | The KingsPass server (with or without `/api`). Passes are added at `/api/public/attendeewithkcuserid` |
 | `MIDNIGHTPARTY_KINGSPASS_EVENT_TOKEN` | The event's KingsPass token, sent as `X-EVENT-TOKEN`. Without it no pass can be issued (`passStatus: failed`) |
@@ -50,7 +51,7 @@ guest. A second sign-in updates the same guest, matched by KingsChat's `profile.
 As on the LoveWorld Expo, the pass is issued in the name the guest gives: their title, first name
 and last name (`PATCH /midnightparty/me`). Until they have, `guest.detailsNeeded` is true and
 nothing goes to KingsPass. The first and last name start as KingsChat's. Once the guest has given
-their name, a sign-in issues the pass and then sends the message, straight after and in the
+their name, a sign-in issues the pass (then the message, if on), straight after and in the
 background. A guest whose pass and message are already settled is left alone. There is no
 refresh token: once the access token runs out, the guest signs in with KingsChat again.
 
@@ -101,8 +102,8 @@ The guest:
     final until the next try.
   - A KingsPass answer saying the guest is "already registered" counts as issued.
   - KingsPass's whole answer is kept in `guests.pass_response`, and `pass_attempts` counts the tries.
-- **The message.** It goes out once the pass is issued. The row is claimed (`sending`) first, so
-  it is sent once.
+- **The message.** Off unless `MIDNIGHTPARTY_KC_MESSAGES=on`. When on, it goes out once the pass
+  is issued. The row is claimed (`sending`) first, so it is sent once.
   - A message that failed is tried again the next time the guest signs in or the site asks for
     their pass.
   - `skipped`: no api-key, messages off, or the guest is the project's own KingsChat profile.
