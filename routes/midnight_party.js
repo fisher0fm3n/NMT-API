@@ -408,10 +408,46 @@ function findIn(json, keys) {
   return null;
 }
 
+/** One attendeewithkcuserid call, sent as a plain form with only the event token (as KingsPass's own scripts do). */
+async function postKingsPassAttendee(g, fields, label) {
+  let resp;
+  try {
+    resp = await fetch(`${KINGSPASS_URL}/api/public/attendeewithkcuserid`, {
+      method: "POST",
+      headers: { "X-EVENT-TOKEN": KINGSPASS_EVENT_TOKEN },
+      body: new URLSearchParams(fields),
+      signal: AbortSignal.timeout(KINGSPASS_TIMEOUT_MS),
+    });
+  } catch (err) {
+    return { status: "failed", error: `KingsPass unreachable: ${err.message}`, response: null, httpStatus: 0 };
+  }
+  const raw = await resp.text().catch(() => "");
+  let json;
+  try { json = JSON.parse(raw); } catch { json = raw.slice(0, 2000); }
+  console.log(`[midnightparty] KingsPass attendee (${g.reference}${label ? `, ${label}` : ""}) ← ${resp.status} ${raw.slice(0, 300)}`);
+  const refused = !resp.ok || (isObj(json) && (json.success === false || json.status === false || json.error === true));
+  if (refused) {
+    const why = kingsPassReason(json, raw);
+    // Already on the event's list (from an earlier sign-in, or added by the team): the pass is there.
+    if (/already\s+(registered|exists|added)/i.test(why)) return { status: "issued", attendeeId: null, code: null, response: json, already: true };
+    return { status: "failed", error: `${resp.status} ${why}`.trim(), response: json, httpStatus: resp.status };
+  }
+  return {
+    status: "issued",
+    attendeeId: findIn(json, ["id", "attendee_id", "attendeeId"]),
+    code: findIn(json, ["code", "ticket_code", "ticketCode", "reference", "ref", "short", "serial", "qr_code", "qrcode"]),
+    response: json,
+  };
+}
+
 /**
  * Adds the guest to the event on KingsPass, linked to their KingsChat account
  * (POST /api/public/attendeewithkcuserid): { status: "issued", attendeeId, code, response, already? }
  * or { status: "failed", error, response }. Already on the list counts as issued.
+ *
+ * KingsPass has answered a bare 500 (no reason, nobody added) to a guest's KingsChat phone or email,
+ * so on a 500 it's asked again without the phone, then without the email too: the pass is linked to
+ * the KingsChat account either way. Any other refusal is final.
  */
 async function addKingsPassAttendee(g) {
   if (!KINGSPASS_EVENT_TOKEN) return { status: "failed", error: "MIDNIGHTPARTY_KINGSPASS_EVENT_TOKEN isn't set", response: null };
@@ -425,36 +461,16 @@ async function addKingsPassAttendee(g) {
     ticket_id: KINGSPASS_TICKET_ID,
     kcuserid: g.kc_user_id,
   };
-  const form = new FormData();
-  for (const [k, v] of Object.entries(fields)) form.append(k, v);
-  let resp;
-  try {
-    resp = await fetch(`${KINGSPASS_URL}/api/public/attendeewithkcuserid`, {
-      method: "POST",
-      headers: { "X-EVENT-TOKEN": KINGSPASS_EVENT_TOKEN, Accept: "application/json" },
-      body: form,
-      signal: AbortSignal.timeout(KINGSPASS_TIMEOUT_MS),
-    });
-  } catch (err) {
-    return { status: "failed", error: `KingsPass unreachable: ${err.message}`, response: null };
+  const tries = [[null, fields]];
+  if (fields.phone_number) tries.push(["without phone", { ...fields, phone_number: "" }]);
+  if (fields.email) tries.push([fields.phone_number ? "without phone or email" : "without email", { ...fields, phone_number: "", email: "" }]);
+  let r;
+  for (const [label, f] of tries) {
+    r = await postKingsPassAttendee(g, f, label);
+    if (r.status === "issued" || r.httpStatus < 500) break;
   }
-  const raw = await resp.text().catch(() => "");
-  let json;
-  try { json = JSON.parse(raw); } catch { json = raw.slice(0, 2000); }
-  console.log(`[midnightparty] KingsPass attendee (${g.reference}) ← ${resp.status} ${raw.slice(0, 300)}`);
-  const refused = !resp.ok || (isObj(json) && (json.success === false || json.status === false || json.error === true));
-  if (refused) {
-    const why = kingsPassReason(json, raw);
-    // Already on the event's list (from an earlier sign-in, or added by the team): the pass is there.
-    if (/already\s+(registered|exists|added)/i.test(why)) return { status: "issued", attendeeId: null, code: null, response: json, already: true };
-    return { status: "failed", error: `${resp.status} ${why}`.trim(), response: json };
-  }
-  return {
-    status: "issued",
-    attendeeId: findIn(json, ["id", "attendee_id", "attendeeId"]),
-    code: findIn(json, ["code", "ticket_code", "ticketCode", "reference", "ref", "short", "serial", "qr_code", "qrcode"]),
-    response: json,
-  };
+  delete r.httpStatus;
+  return r;
 }
 
 /**

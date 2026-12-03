@@ -86,7 +86,11 @@ The guest:
 - **The pass.** The guest's row is held (`SELECT … FOR UPDATE`) while their pass is issued, so a
   sign-in and the site's `POST /pass` arriving together issue it once.
   - KingsPass gets: `title` "Esteemed", `firstname`, `lastname` ("Guest" when KingsChat has
-    none), `email`, `phone_number`, `ticket_id` and `kcuserid` (KingsChat's `profile.id`).
+    none), `email`, `phone_number`, `ticket_id` and `kcuserid` (KingsChat's `profile.id`), as a
+    plain form (`application/x-www-form-urlencoded`) with only the `X-EVENT-TOKEN` header.
+  - If KingsPass answers a bare 500, it's asked again without the phone, then without the email
+    as well. Each answer is logged (`[midnightparty] KingsPass attendee …`). Any other refusal is
+    final until the next try.
   - A KingsPass answer saying the guest is "already registered" counts as issued.
   - KingsPass's whole answer is kept in `guests.pass_response`, and `pass_attempts` counts the tries.
 - **The message.** It goes out once the pass is issued. The row is claimed (`sending`) first, so

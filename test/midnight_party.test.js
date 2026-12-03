@@ -19,6 +19,8 @@ const PROFILES = {
   "tolu-code": { profile: { id: "kc-tolu", name: "Tolu Ade", username: "tolu" } },
   "amaka-code": { profile: { id: "kc-amaka", name: "Amaka Obi", username: "amaka", email: "amaka@example.test" } },
   "project-code": { profile: { id: "kc-project", name: "New Media", username: "newmedia" } },
+  "ruth-code": { profile: { id: "kc-ruth", name: "Ruth Eze", username: "ruth", email: "ruth@example.test", phoneNumber: "+2348000000002" } },
+  "femi-code": { profile: { id: "kc-femi", name: "Femi Bello", username: "femi", email: "femi@example.test", phoneNumber: "+2348000000003" } },
 };
 const kcMessages = [];
 const kcSelf = "kc-project";
@@ -47,12 +49,14 @@ const kingschat = http.createServer((req, res) => {
   });
 });
 
-// KingsPass's attendeewithkcuserid: each attendee added is kept in `kingspass` (its form fields and
-// event token). kpRefuse: kcuserids refused; kpAlready: kcuserids already on the list; kpSlowMs: how
-// long an answer takes.
+// KingsPass's attendeewithkcuserid: each call is kept in `kingspass` (its form fields, event token
+// and how it was sent). kpRefuse: kcuserids refused; kpAlready: kcuserids already on the list;
+// kpCrash: kcuserids answered with a bare 500 while the call has a phone (or, set to "always",
+// every time); kpSlowMs: how long an answer takes.
 const kingspass = [];
 const kpRefuse = new Set();
 const kpAlready = new Set();
+const kpCrash = new Map();
 let kpSlowMs = 0;
 const kingspassServer = http.createServer((req, res) => {
   const chunks = [];
@@ -63,7 +67,9 @@ const kingspassServer = http.createServer((req, res) => {
     const form = await new Response(Buffer.concat(chunks), { headers: { "content-type": req.headers["content-type"] } }).formData();
     const fields = Object.fromEntries(form);
     if (kpSlowMs) await new Promise((r) => setTimeout(r, kpSlowMs));
-    kingspass.push({ token: req.headers["x-event-token"], fields });
+    kingspass.push({ token: req.headers["x-event-token"], type: req.headers["content-type"], accept: req.headers.accept, fields });
+    const crash = kpCrash.get(fields.kcuserid);
+    if (crash === "always" || (crash === "phone" && fields.phone_number)) { res.statusCode = 500; return res.end(JSON.stringify({ error: true, status: 500 })); }
     if (kpRefuse.has(fields.kcuserid)) { res.statusCode = 422; return res.end(JSON.stringify({ success: false, message: { email: ["The email field is required."] } })); }
     if (kpAlready.has(fields.kcuserid)) { res.statusCode = 409; return res.end(JSON.stringify({ success: false, message: "Attendee already registered for this event" })); }
     return res.end(JSON.stringify({ success: true, attendee: { id: 9000 + kingspass.length, code: `KP-${kingspass.length}` } }));
@@ -174,6 +180,8 @@ test("a first sign-in saves the guest, issues their pass once and tells them on 
   const sent = kpFor("kc-grace");
   assert.equal(sent.length, 1);
   assert.equal(sent[0].token, "event-token");
+  assert.match(sent[0].type, /^application\/x-www-form-urlencoded/);
+  assert.equal(sent[0].accept, "*/*");
   assert.deepEqual(sent[0].fields, {
     title: "Esteemed", firstname: "Grace", lastname: "Adeyemi", email: "grace@example.test",
     phone_number: "+2348000000001", ticket_id: "2624", kcuserid: "kc-grace",
@@ -281,4 +289,35 @@ test("the project's own KingsChat profile gets no message, and that isn't an err
   assert.equal((await row("kc-project")).message_error, "cannot_send_to_self");
   const ping = await api("GET", "/midnightparty/ping", { key: null });
   assert.equal(ping.json.guests, 5);
+});
+
+test("a bare 500 from KingsPass is asked again without the phone", async () => {
+  kpCrash.set("kc-ruth", "phone");
+  await api("POST", "/midnightparty/auth/kingschat", { body: { code: "ruth-code" } });
+  await until(async () => (await row("kc-ruth"))?.message_status === "sent", "the message");
+  const g = await row("kc-ruth");
+  assert.equal(g.pass_status, "issued");
+  assert.equal(g.pass_attempts, 1);
+  const sent = kpFor("kc-ruth");
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].fields.phone_number, "+2348000000002");
+  assert.equal(sent[1].fields.phone_number, "");
+  assert.equal(sent[1].fields.email, "ruth@example.test");
+});
+
+test("when KingsPass keeps answering 500, it's tried without phone, then without email, then left for Try again", async () => {
+  kpCrash.set("kc-femi", "always");
+  const r = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "femi-code" } });
+  await until(async () => (await row("kc-femi"))?.pass_status === "failed", "the refusal");
+  let g = await row("kc-femi");
+  assert.equal(g.pass_error, '500 {"error":true,"status":500}');
+  assert.deepEqual(kpFor("kc-femi").map((k) => [k.fields.phone_number, k.fields.email]),
+    [["+2348000000003", "femi@example.test"], ["", "femi@example.test"], ["", ""]]);
+  assert.equal(messagesTo("kc-femi").length, 0);
+
+  kpCrash.delete("kc-femi");
+  const again = await api("POST", "/midnightparty/pass", { token: r.json.accessToken });
+  assert.equal(again.json.guest.passStatus, "issued");
+  assert.equal(kpFor("kc-femi").length, 4);
+  await until(async () => (await row("kc-femi"))?.message_status === "sent", "the message");
 });
