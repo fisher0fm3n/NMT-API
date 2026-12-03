@@ -21,6 +21,8 @@ const PROFILES = {
   "project-code": { profile: { id: "kc-project", name: "New Media", username: "newmedia" } },
   "ruth-code": { profile: { id: "kc-ruth", name: "Ruth Eze", username: "ruth", email: "ruth@example.test", phoneNumber: "+2348000000002" } },
   "femi-code": { profile: { id: "kc-femi", name: "Femi Bello", username: "femi", email: "femi@example.test", phoneNumber: "+2348000000003" } },
+  "mary-code": { profile: { id: "kc-mary", user: { username: "maryj", name: "Mary Jane Okoro Ade", firstName: "Mary Jane", lastName: "Okoro Ade" } } },
+  "uche-code": { profile: { id: "kc-uche", name: "Uche", username: "uche" } },
 };
 const kcMessages = [];
 const kcSelf = "kc-project";
@@ -138,6 +140,18 @@ test.after(async () => {
 
 let grace;
 
+// Signs in and gives the title and name, as the site's form does; the sign-in's answer.
+async function join(code, { title = "Bro.", firstName, lastName } = {}) {
+  const r = await api("POST", "/midnightparty/auth/kingschat", { body: { code } });
+  assert.equal(r.status, 200);
+  const g = r.json.guest;
+  const d = await api("PATCH", "/midnightparty/me", {
+    token: r.json.accessToken, body: { title, firstName: firstName ?? g.firstName, lastName: lastName ?? g.lastName ?? "Guest" },
+  });
+  assert.equal(d.status, 200);
+  return r.json;
+}
+
 test("ping makes the tables; everything else asks for the app key", async () => {
   const r = await api("GET", "/midnightparty/ping", { key: null });
   assert.equal(r.status, 200);
@@ -160,7 +174,7 @@ test("sign-in refuses a missing or bad code", async () => {
   assert.equal((await db.query(`SELECT count(*)::int AS n FROM guests`)).rows[0].n, 0);
 });
 
-test("a first sign-in saves the guest, issues their pass once and tells them on KingsChat once", async () => {
+test("a first sign-in saves the guest and asks for their title and name; nothing goes to KingsPass before", async () => {
   const r = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "grace-code" } });
   assert.equal(r.status, 200);
   assert.equal(r.json.created, true);
@@ -169,6 +183,32 @@ test("a first sign-in saves the guest, issues their pass once and tells them on 
   assert.match(grace.guest.reference, /^NJ-[A-HJ-NP-Z2-9]{6}$/);
   assert.equal(grace.guest.name, "Grace Adeyemi");
   assert.equal(grace.guest.email, "grace@example.test");
+  assert.equal(grace.guest.detailsNeeded, true);
+  assert.equal(grace.guest.title, null);
+  assert.equal(grace.guest.firstName, "Grace");
+  assert.equal(grace.guest.lastName, "Adeyemi");
+
+  const early = await api("POST", "/midnightparty/pass", { token: grace.accessToken });
+  assert.equal(early.status, 200);
+  assert.equal(early.json.guest.passStatus, "pending");
+  assert.equal(early.json.guest.detailsNeeded, true);
+  await new Promise((res) => setTimeout(res, 150));
+  assert.equal(kpFor("kc-grace").length, 0);
+  assert.equal(messagesTo("kc-grace").length, 0);
+  assert.equal((await row("kc-grace")).pass_attempts, 0);
+
+  assert.equal((await api("PATCH", "/midnightparty/me", { body: { title: "Pastor", firstName: "Grace", lastName: "Adeyemi" } })).status, 401);
+  const missing = await api("PATCH", "/midnightparty/me", { token: grace.accessToken, body: { title: "Pastor", firstName: "Grace", lastName: "  " } });
+  assert.equal(missing.status, 400);
+  assert.equal(missing.json.error, "missing_details");
+  assert.equal((await row("kc-grace")).title, null);
+});
+
+test("giving the title and name issues the pass once, in that name, and tells them on KingsChat once", async () => {
+  const d = await api("PATCH", "/midnightparty/me", { token: grace.accessToken, body: { title: " Pastor ", firstName: "Grace", lastName: "Adeyemi-Cole" } });
+  assert.equal(d.status, 200);
+  assert.equal(d.json.guest.detailsNeeded, false);
+  assert.equal(d.json.guest.title, "Pastor");
 
   await until(async () => (await row("kc-grace"))?.message_status === "sent", "the message");
   const g = await row("kc-grace");
@@ -183,7 +223,7 @@ test("a first sign-in saves the guest, issues their pass once and tells them on 
   assert.match(sent[0].type, /^application\/x-www-form-urlencoded/);
   assert.equal(sent[0].accept, "*/*");
   assert.deepEqual(sent[0].fields, {
-    title: "Esteemed", firstname: "Grace", lastname: "Adeyemi", email: "grace@example.test",
+    title: "Pastor", firstname: "Grace", lastname: "Adeyemi-Cole", email: "grace@example.test",
     phone_number: "+2348000000001", ticket_id: "2624", kcuserid: "kc-grace",
   });
 
@@ -195,20 +235,28 @@ test("a first sign-in saves the guest, issues their pass once and tells them on 
     "",
     `Reference: ${g.reference}`,
     "Date: Sunday, 6 December 2026",
-    "Ticket holder: Grace Adeyemi",
+    "Ticket holder: Pastor Grace Adeyemi-Cole",
     "",
     "Your ticket is on KingsPass, issued to grace@example.test and linked to this KingsChat account.",
     "Your pass: https://party.example/pass",
   ].join("\n"));
+
+  // Issued in that name: it can't be changed here any more.
+  const late = await api("PATCH", "/midnightparty/me", { token: grace.accessToken, body: { title: "Dr.", firstName: "Grace", lastName: "Adeyemi" } });
+  assert.equal(late.status, 409);
+  assert.equal(late.json.error, "pass_issued");
+  assert.equal((await row("kc-grace")).title, "Pastor");
 });
 
-test("signing in again keeps the same guest, pass and message", async () => {
+test("signing in again keeps the same guest, the name they gave, the pass and the message", async () => {
   const r = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "grace-code" } });
   assert.equal(r.status, 200);
   assert.equal(r.json.created, false);
   assert.equal(r.json.guest.reference, grace.guest.reference);
   assert.equal(r.json.guest.signIns, 2);
   assert.equal(r.json.guest.passStatus, "issued");
+  assert.equal(r.json.guest.lastName, "Adeyemi-Cole");
+  assert.equal(r.json.guest.detailsNeeded, false);
   await new Promise((res) => setTimeout(res, 150));
   assert.equal(kpFor("kc-grace").length, 1);
   assert.equal(messagesTo("kc-grace").length, 1);
@@ -225,26 +273,26 @@ test("/me needs a good token", async () => {
   assert.equal(me.json.guest.passStatus, "issued");
   assert.equal(me.json.guest.messageStatus, "sent");
   assert.equal(me.json.guest.passCode, "KP-1");
+  assert.equal(me.json.guest.title, "Pastor");
   assert.equal(me.json.guest.kc_user_id, undefined);
 });
 
 test("a pass KingsPass refused is tried again by POST /pass, and the message follows once", async () => {
   kpRefuse.add("kc-john");
-  const r = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "john-code" } });
-  assert.equal(r.status, 200);
+  const r = await join("john-code", { title: "Bro.", firstName: "John", lastName: "Okafor" });
   await until(async () => (await row("kc-john"))?.pass_status === "failed", "the refusal");
   let g = await row("kc-john");
   assert.equal(g.pass_error, "422 email: The email field is required.");
   assert.equal(g.message_status, "pending");
   assert.equal(messagesTo("kc-john").length, 0);
 
-  const still = await api("POST", "/midnightparty/pass", { token: r.json.accessToken });
+  const still = await api("POST", "/midnightparty/pass", { token: r.accessToken });
   assert.equal(still.status, 200);
   assert.equal(still.json.guest.passStatus, "failed");
   assert.equal(still.json.guest.passError, "422 email: The email field is required.");
 
   kpRefuse.delete("kc-john");
-  const again = await api("POST", "/midnightparty/pass", { token: r.json.accessToken });
+  const again = await api("POST", "/midnightparty/pass", { token: r.accessToken });
   assert.equal(again.json.guest.passStatus, "issued");
   assert.equal(again.json.guest.passError, null);
   await until(async () => (await row("kc-john"))?.message_status === "sent", "the message");
@@ -253,8 +301,8 @@ test("a pass KingsPass refused is tried again by POST /pass, and the message fol
   assert.equal(kpFor("kc-john").length, 3);
   const msgs = messagesTo("kc-john");
   assert.equal(msgs.length, 1);
-  assert.match(msgs[0].message.body.text.body, /Ticket holder: John Okafor\n\nYour ticket is on KingsPass, linked to this KingsChat account\./);
-  await api("POST", "/midnightparty/pass", { token: r.json.accessToken });
+  assert.match(msgs[0].message.body.text.body, /Ticket holder: Bro\. John Okafor\n\nYour ticket is on KingsPass, linked to this KingsChat account\./);
+  await api("POST", "/midnightparty/pass", { token: r.accessToken });
   await new Promise((res) => setTimeout(res, 150));
   assert.equal(kpFor("kc-john").length, 3);
   assert.equal(messagesTo("kc-john").length, 1);
@@ -263,8 +311,8 @@ test("a pass KingsPass refused is tried again by POST /pass, and the message fol
 test("calls at the same time issue the pass once", async () => {
   kpSlowMs = 300;
   try {
-    const r = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "tolu-code" } });
-    const answers = await Promise.all([1, 2, 3].map(() => api("POST", "/midnightparty/pass", { token: r.json.accessToken })));
+    const r = await join("tolu-code");
+    const answers = await Promise.all([1, 2, 3].map(() => api("POST", "/midnightparty/pass", { token: r.accessToken })));
     for (const a of answers) assert.equal(a.json.guest.passStatus, "issued");
     await until(async () => (await row("kc-tolu"))?.message_status === "sent", "the message");
     assert.equal(kpFor("kc-tolu").length, 1);
@@ -276,7 +324,7 @@ test("calls at the same time issue the pass once", async () => {
 
 test("a guest KingsPass already has counts as issued", async () => {
   kpAlready.add("kc-amaka");
-  await api("POST", "/midnightparty/auth/kingschat", { body: { code: "amaka-code" } });
+  await join("amaka-code");
   await until(async () => (await row("kc-amaka"))?.message_status === "sent", "the message");
   const g = await row("kc-amaka");
   assert.equal(g.pass_status, "issued");
@@ -284,7 +332,7 @@ test("a guest KingsPass already has counts as issued", async () => {
 });
 
 test("the project's own KingsChat profile gets no message, and that isn't an error", async () => {
-  await api("POST", "/midnightparty/auth/kingschat", { body: { code: "project-code" } });
+  await join("project-code");
   await until(async () => (await row("kc-project"))?.message_status === "skipped", "the skip");
   assert.equal((await row("kc-project")).message_error, "cannot_send_to_self");
   const ping = await api("GET", "/midnightparty/ping", { key: null });
@@ -293,7 +341,7 @@ test("the project's own KingsChat profile gets no message, and that isn't an err
 
 test("a bare 500 from KingsPass is asked again without the phone", async () => {
   kpCrash.set("kc-ruth", "phone");
-  await api("POST", "/midnightparty/auth/kingschat", { body: { code: "ruth-code" } });
+  await join("ruth-code");
   await until(async () => (await row("kc-ruth"))?.message_status === "sent", "the message");
   const g = await row("kc-ruth");
   assert.equal(g.pass_status, "issued");
@@ -307,17 +355,35 @@ test("a bare 500 from KingsPass is asked again without the phone", async () => {
 
 test("when KingsPass keeps answering 500, it's tried without phone, then without email, then left for Try again", async () => {
   kpCrash.set("kc-femi", "always");
-  const r = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "femi-code" } });
+  const r = await join("femi-code");
   await until(async () => (await row("kc-femi"))?.pass_status === "failed", "the refusal");
-  let g = await row("kc-femi");
+  const g = await row("kc-femi");
   assert.equal(g.pass_error, '500 {"error":true,"status":500}');
   assert.deepEqual(kpFor("kc-femi").map((k) => [k.fields.phone_number, k.fields.email]),
     [["+2348000000003", "femi@example.test"], ["", "femi@example.test"], ["", ""]]);
   assert.equal(messagesTo("kc-femi").length, 0);
 
   kpCrash.delete("kc-femi");
-  const again = await api("POST", "/midnightparty/pass", { token: r.json.accessToken });
+  const again = await api("POST", "/midnightparty/pass", { token: r.accessToken });
   assert.equal(again.json.guest.passStatus, "issued");
   assert.equal(kpFor("kc-femi").length, 4);
   await until(async () => (await row("kc-femi"))?.message_status === "sent", "the message");
+});
+
+test("KingsChat's names are offered whole, and KingsPass gets the title and names the guest gives", async () => {
+  const mary = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "mary-code" } });
+  assert.equal(mary.json.guest.firstName, "Mary Jane");
+  assert.equal(mary.json.guest.lastName, "Okoro Ade");
+  // One word from KingsChat: no last name to offer.
+  const uche = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "uche-code" } });
+  assert.equal(uche.json.guest.firstName, "Uche");
+  assert.equal(uche.json.guest.lastName, null);
+  assert.equal(uche.json.guest.detailsNeeded, true);
+
+  await api("PATCH", "/midnightparty/me", { token: mary.json.accessToken, body: { title: "Sis.", firstName: "Mary Jane", lastName: "Okoro Ade" } });
+  await api("PATCH", "/midnightparty/me", { token: uche.json.accessToken, body: { title: "Dr.", firstName: "Uche", lastName: "Nwosu" } });
+  await until(async () => (await row("kc-mary"))?.message_status === "sent" && (await row("kc-uche"))?.message_status === "sent", "the messages");
+  const pick = ({ title, firstname, lastname }) => ({ title, firstname, lastname });
+  assert.deepEqual(pick(kpFor("kc-mary")[0].fields), { title: "Sis.", firstname: "Mary Jane", lastname: "Okoro Ade" });
+  assert.deepEqual(pick(kpFor("kc-uche")[0].fields), { title: "Dr.", firstname: "Uche", lastname: "Nwosu" });
 });

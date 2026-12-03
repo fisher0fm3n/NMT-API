@@ -6,7 +6,9 @@
 // Model (database `midnightparty`, Postgres; its tables are made on first use)
 //   guests     one row per KingsChat account: who they are, their KingsPass pass (issued once: the
 //              row is held while it goes out, so two calls can't both issue it) and the KingsChat
-//              message that tells them (sent once)
+//              message that tells them (sent once). As on the LoveWorld Expo, the pass is issued in
+//              the name the guest gives (title, first and last name: PATCH /midnightparty/me), so it
+//              waits until they have.
 //   settings   this service's own values (the token signing key when none is set)
 //
 // Auth: POST /midnightparty/auth/kingschat exchanges the KingsChat sign-in code (or a KingsChat
@@ -126,6 +128,9 @@ const SCHEMA = `
     message_error    text,
     message_sent_at  timestamptz
   );
+  -- The guest's title (Pastor, Sis., Dr., …), given with their first and last name before the pass is
+  -- issued. Until they give it, KingsChat's names can still change at each sign-in; after, they're kept.
+  ALTER TABLE guests ADD COLUMN IF NOT EXISTS title text;
   CREATE INDEX IF NOT EXISTS guests_created_at_idx ON guests (created_at DESC);
   CREATE INDEX IF NOT EXISTS guests_pass_status_idx ON guests (pass_status);
   CREATE TABLE IF NOT EXISTS settings (
@@ -319,11 +324,15 @@ async function sendKcMessage(recipientId, text, label = "") {
 const REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const newReference = () => `NJ-${Array.from({ length: 6 }, () => REF_ALPHABET[crypto.randomInt(REF_ALPHABET.length)]).join("")}`;
 
-/** The guest as the site gets them. */
+/** Whether the guest still has to give the name their pass is issued in (title, first and last name). */
+const detailsNeeded = (g) => !(g.title?.trim() && g.first_name?.trim() && g.last_name?.trim());
+
+/** The guest as the site gets them. detailsNeeded: their pass waits for their title and name. */
 function shapeGuest(r) {
   if (!r) return null;
   return {
-    id: Number(r.id), reference: r.reference, username: r.username, name: r.name, firstName: r.first_name, lastName: r.last_name,
+    id: Number(r.id), reference: r.reference, username: r.username, name: r.name,
+    title: r.title, firstName: r.first_name, lastName: r.last_name, detailsNeeded: detailsNeeded(r),
     email: r.email, phone: r.phone, avatar: r.avatar, createdAt: r.created_at, lastSignInAt: r.last_sign_in_at, signIns: r.sign_ins,
     passStatus: r.pass_status, passTicketId: r.pass_ticket_id, passAttendeeId: r.pass_attendee_id, passCode: r.pass_code,
     passError: r.pass_error, passIssuedAt: r.pass_issued_at, messageStatus: r.message_status, messageSentAt: r.message_sent_at,
@@ -341,8 +350,9 @@ async function upsertGuest(p) {
            kc_ids = EXCLUDED.kc_ids,
            username = COALESCE(EXCLUDED.username, guests.username),
            name = COALESCE(EXCLUDED.name, guests.name),
-           first_name = COALESCE(EXCLUDED.first_name, guests.first_name),
-           last_name = COALESCE(EXCLUDED.last_name, guests.last_name),
+           -- The names the guest confirmed (with their title) stay; until then KingsChat's are used.
+           first_name = CASE WHEN guests.title IS NULL THEN COALESCE(EXCLUDED.first_name, guests.first_name) ELSE guests.first_name END,
+           last_name = CASE WHEN guests.title IS NULL THEN COALESCE(EXCLUDED.last_name, guests.last_name) ELSE guests.last_name END,
            email = COALESCE(EXCLUDED.email, guests.email),
            phone = COALESCE(EXCLUDED.phone, guests.phone),
            avatar = COALESCE(EXCLUDED.avatar, guests.avatar),
@@ -363,8 +373,12 @@ async function upsertGuest(p) {
 
 const getGuest = (id) => q1(`SELECT * FROM guests WHERE id = $1`, [id]);
 
-/** The guest's name as the site shows it: their KingsChat name, else first and last name, else @username. */
+/**
+ * The guest's name: the one they gave for their pass (title, first and last name, as the Expo's
+ * ticket holder), else their KingsChat name, else @username.
+ */
 function guestName(g) {
+  if (!detailsNeeded(g)) return [g.title, g.first_name, g.last_name].map((v) => v.trim()).join(" ");
   return g.name || [g.first_name, g.last_name].filter(Boolean).join(" ") || (g.username ? `@${g.username}` : "Esteemed guest");
 }
 
@@ -451,11 +465,12 @@ async function postKingsPassAttendee(g, fields, label) {
  */
 async function addKingsPassAttendee(g) {
   if (!KINGSPASS_EVENT_TOKEN) return { status: "failed", error: "MIDNIGHTPARTY_KINGSPASS_EVENT_TOKEN isn't set", response: null };
-  const [first, ...rest] = (g.first_name || g.username || "Esteemed").trim().split(/\s+/);
+  // The title and names the guest gave, whole, as the Expo sends them. (The pass waits for them, so
+  // the fallbacks are only for a row from before guests were asked: KingsPass needs every one.)
   const fields = {
-    title: "Esteemed",
-    firstname: first || "Esteemed",
-    lastname: (g.last_name || rest.join(" ") || "Guest").trim(),
+    title: g.title?.trim() || "Esteemed",
+    firstname: g.first_name?.trim() || g.username?.trim() || "Esteemed",
+    lastname: g.last_name?.trim() || "Guest",
     email: g.email || "",
     phone_number: g.phone || "",
     ticket_id: KINGSPASS_TICKET_ID,
@@ -474,9 +489,10 @@ async function addKingsPassAttendee(g) {
 }
 
 /**
- * Issues the guest's pass on KingsPass if it isn't out yet, holding their row while it does, so it
- * goes out once (a second call waits, then finds it issued). Once it is out, the KingsChat message
- * follows in the background. Safe to call again and at the same time; returns the guest's row.
+ * Issues the guest's pass on KingsPass if it isn't out yet and they've given their title and name,
+ * holding their row while it does, so it goes out once (a second call waits, then finds it issued).
+ * Once it is out, the KingsChat message follows in the background. Safe to call again and at the
+ * same time; returns the guest's row.
  */
 async function ensurePass(id) {
   const client = await pool.connect();
@@ -484,7 +500,8 @@ async function ensurePass(id) {
   try {
     await client.query("BEGIN");
     g = (await client.query(`SELECT * FROM guests WHERE id = $1 FOR UPDATE`, [id])).rows[0] || null;
-    if (g && g.pass_status !== "issued") {
+    // Not until the guest has given the name it's issued in.
+    if (g && g.pass_status !== "issued" && !detailsNeeded(g)) {
       const r = await addKingsPassAttendee(g);
       const response = JSON.stringify(r.response ?? null);
       if (r.status === "issued") {
@@ -576,7 +593,8 @@ module.exports = function midnightPartyRoutes() {
   /* ---- sign-in ---------------------------------------------------------- */
 
   // { code } (KingsChat's one-time sign-in code) or { accessToken } (a KingsChat token) →
-  // { accessToken, expiresIn, guest, created }. The pass is issued straight after, in the background.
+  // { accessToken, expiresIn, guest, created }. A guest who has given their title and name gets their
+  // pass straight after, in the background; otherwise guest.detailsNeeded says to ask for them.
   router.post("/midnightparty/auth/kingschat", ...app, asyncHandler(async (req, res) => {
     const code = clean(req.body?.code || req.body?.authCode, 4096);
     let kcToken = clean(req.body?.accessToken, 4096);
@@ -590,7 +608,7 @@ module.exports = function midnightPartyRoutes() {
     const { guest: g, created } = await upsertGuest(profile);
     console.log(`[midnightparty] ${g.reference}${g.username ? ` (@${g.username})` : ""} signed in${created ? " for the first time" : ""}`);
     const settled = g.pass_status === "issued" && ["sent", "skipped", "sending"].includes(g.message_status);
-    if (!settled) passLater(g.id);
+    if (!settled && !detailsNeeded(g)) passLater(g.id);
     const accessToken = await signAccess({ sub: String(g.id), ref: g.reference });
     ok(res, { accessToken, expiresIn: ACCESS_TTL, guest: shapeGuest(g), created });
   }));
@@ -601,8 +619,26 @@ module.exports = function midnightPartyRoutes() {
     ok(res, { guest: shapeGuest(await getGuest(req.guestId)) });
   }));
 
+  // The name the pass is issued in, as the Expo's profile asks for it: { title, firstName, lastName },
+  // all three. The pass then goes out in the background (POST /pass waits for it). Once the pass is
+  // issued the name is the one on KingsPass, so it can't be changed here: 409 pass_issued.
+  router.patch("/midnightparty/me", ...guest, asyncHandler(async (req, res) => {
+    const b = req.body || {};
+    const title = clean(b.title, 40);
+    const firstName = clean(b.firstName, 80);
+    const lastName = clean(b.lastName, 80);
+    if (!title || !firstName || !lastName) return fail(res, 400, "missing_details", "Give your title, first name and last name.");
+    const g = await q1(
+      `UPDATE guests SET title = $2, first_name = $3, last_name = $4 WHERE id = $1 AND pass_status <> 'issued' RETURNING *`,
+      [req.guestId, title, firstName, lastName]);
+    if (!g) return fail(res, 409, "pass_issued", "Your pass is already issued in your name.");
+    passLater(g.id);
+    ok(res, { guest: shapeGuest(g) });
+  }));
+
   // Issues the pass if it isn't out yet (waits for one already going out), then answers with the
-  // guest. A pass KingsPass refused is tried again; passError says why it was refused.
+  // guest. A pass KingsPass refused is tried again; passError says why it was refused. Before the
+  // guest has given their title and name, nothing is issued (guest.detailsNeeded).
   router.post("/midnightparty/pass", ...guest, asyncHandler(async (req, res) => {
     ok(res, { guest: shapeGuest(await ensurePass(req.guestId)) });
   }));
@@ -612,3 +648,4 @@ module.exports = function midnightPartyRoutes() {
 
 module.exports.pool = pool;
 module.exports.passMessage = passMessage;
+module.exports.detailsNeeded = detailsNeeded;

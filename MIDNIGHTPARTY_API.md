@@ -47,9 +47,12 @@ guest. A second sign-in updates the same guest, matched by KingsChat's `profile.
 { "status": true, "accessToken": "<JWT, 30 days>", "expiresIn": 2592000, "created": true, "guest": { … } }
 ```
 
-Straight after a sign-in, in the background, the guest's pass is issued and then the message
-sent. A guest whose pass and message are already settled is left alone. There is no refresh
-token: once the access token runs out, the guest signs in with KingsChat again.
+As on the LoveWorld Expo, the pass is issued in the name the guest gives: their title, first name
+and last name (`PATCH /midnightparty/me`). Until they have, `guest.detailsNeeded` is true and
+nothing goes to KingsPass. The first and last name start as KingsChat's. Once the guest has given
+their name, a sign-in issues the pass and then sends the message, straight after and in the
+background. A guest whose pass and message are already settled is left alone. There is no
+refresh token: once the access token runs out, the guest signs in with KingsChat again.
 
 ## Responses
 
@@ -60,6 +63,8 @@ Success: `{ "status": true, … }`. Failure: `{ "status": false, "error": "<code
 | `unauthorized_api_key` | 401 | Missing or wrong `x-api-key` |
 | `no_token` / `invalid_token` / `guest_not_found` | 401 | Sign-in: no token, a bad or expired one, or a guest no longer in the database |
 | `missing_code`, `kc_exchange_failed`, `kc_profile_failed` | 400, 502, 502 | KingsChat |
+| `missing_details` | 400 | `PATCH /me` without all of title, first name and last name |
+| `pass_issued` | 409 | `PATCH /me` after the pass is issued: KingsPass has it in that name |
 | `internal_error` | 500 / 503 | The database (503: `MIDNIGHTPARTY_DATABASE_URL` isn't set and neither is `PCO_FN_DB_PASSWORD`) |
 
 ## Endpoints
@@ -70,12 +75,14 @@ Success: `{ "status": true, … }`. Failure: `{ "status": false, "error": "<code
 | `GET /midnightparty/config` | `{ kingschat: { clientId, loginUrl, redirectUri }, event: { name, title, organiser, startsAt, dateLabel, kingsPassTicketId }, messages }` |
 | `POST /midnightparty/auth/kingschat` | Above |
 | `GET /midnightparty/me` | `{ guest }` |
-| `POST /midnightparty/pass` | Issues the guest's pass if it isn't out yet, then answers `{ guest }`. If a sign-in is already issuing it, this waits for that. A pass KingsPass refused is tried again; `guest.passError` says why it was refused. Safe to call again |
+| `PATCH /midnightparty/me` | `{ title, firstName, lastName }`, all three (title up to 40 characters, names up to 80; the site offers the Expo's titles). Saves the name the pass is issued in, issues the pass in the background, and answers `{ guest }`. Can be changed until the pass is issued |
+| `POST /midnightparty/pass` | Issues the guest's pass if it isn't out yet and they've given their name, then answers `{ guest }`. If a sign-in is already issuing it, this waits for that. A pass KingsPass refused is tried again; `guest.passError` says why it was refused. Safe to call again |
 
 The guest:
 
 ```json
-{ "id": 1, "reference": "NJ-4K7Q2M", "username": "graceguest", "name": "Grace Adeyemi", "firstName": "Grace", "lastName": "Adeyemi",
+{ "id": 1, "reference": "NJ-4K7Q2M", "username": "graceguest", "name": "Grace Adeyemi",
+  "title": "Pastor", "firstName": "Grace", "lastName": "Adeyemi", "detailsNeeded": false,
   "email": "grace@example.com", "phone": "+234…", "avatar": "https://…", "createdAt": "…", "lastSignInAt": "…", "signIns": 2,
   "passStatus": "pending | issued | failed", "passTicketId": "2624", "passAttendeeId": "…", "passCode": "…", "passError": null, "passIssuedAt": "…",
   "messageStatus": "pending | sending | sent | failed | skipped", "messageSentAt": "…" }
@@ -83,11 +90,12 @@ The guest:
 
 ## The pass and the message
 
-- **The pass.** The guest's row is held (`SELECT … FOR UPDATE`) while their pass is issued, so a
-  sign-in and the site's `POST /pass` arriving together issue it once.
-  - KingsPass gets: `title` "Esteemed", `firstname`, `lastname` ("Guest" when KingsChat has
-    none), `email`, `phone_number`, `ticket_id` and `kcuserid` (KingsChat's `profile.id`), as a
-    plain form (`application/x-www-form-urlencoded`) with only the `X-EVENT-TOKEN` header.
+- **The pass.** It waits until the guest has given their title and name. Their row is held
+  (`SELECT … FOR UPDATE`) while the pass is issued, so a sign-in and the site's `POST /pass`
+  arriving together issue it once.
+  - KingsPass gets `title`, `firstname` and `lastname` as the guest gave them (whole, as the Expo
+    sends them), `email`, `phone_number`, `ticket_id` and `kcuserid` (KingsChat's `profile.id`),
+    as a plain form (`application/x-www-form-urlencoded`) with only the `X-EVENT-TOKEN` header.
   - If KingsPass answers a bare 500, it's asked again without the phone, then without the email
     as well. Each answer is logged (`[midnightparty] KingsPass attendee …`). Any other refusal is
     final until the next try.
@@ -104,7 +112,7 @@ The guest:
 
   Reference: NJ-4K7Q2M
   Date: Sunday, 6 December 2026
-  Ticket holder: Grace Adeyemi
+  Ticket holder: Pastor Grace Adeyemi
 
   Your ticket is on KingsPass, issued to grace@example.com and linked to this KingsChat account.
   Your pass: <MIDNIGHTPARTY_SITE_URL>/pass
