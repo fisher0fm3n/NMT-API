@@ -9,7 +9,8 @@
 //              row is held while it goes out, so two calls can't both issue it) and the KingsChat
 //              message that tells them (sent once). As on the LoveWorld Expo, the pass is issued in
 //              the name the guest gives (title, first and last name: PATCH /midnightparty/me), so it
-//              waits until they have.
+//              waits until they have. signup_link records which of the site's two invitation links
+//              the guest came by ('main', or 'gec-lec' for GEC and LEC): the site shows each its uniform.
 //   settings   this service's own values (the token signing key when none is set)
 //
 // Auth: POST /midnightparty/auth/kingschat exchanges the KingsChat sign-in code (or a KingsChat
@@ -60,6 +61,9 @@ const KINGSPASS_TICKET_ID = env("MIDNIGHTPARTY_KINGSPASS_TICKET_ID") || "2624";
 const KINGSPASS_TIMEOUT_MS = 20000;
 
 const ACCESS_TTL = Number(env("MIDNIGHTPARTY_ACCESS_TTL_SECONDS") || 30 * 86400);
+
+// The site's invitation links (guests.signup_link): its own address, and /gec-lec for GEC and LEC.
+const SIGNUP_LINKS = ["main", "gec-lec"];
 
 const EVENT = {
   name: "The New Jerusalem",
@@ -133,6 +137,10 @@ const SCHEMA = `
   -- The guest's title (Pastor, Sis., Dr., …), given with their first and last name before the pass is
   -- issued. Until they give it, KingsChat's names can still change at each sign-in; after, they're kept.
   ALTER TABLE guests ADD COLUMN IF NOT EXISTS title text;
+  -- Which invitation link the guest came by: 'main' (the site's own address, for Regional and Zonal
+  -- Pastors and staff members) or 'gec-lec' (its /gec-lec link). Guests from before it was asked came
+  -- by the main link.
+  ALTER TABLE guests ADD COLUMN IF NOT EXISTS signup_link text NOT NULL DEFAULT 'main' CHECK (signup_link IN ('main', 'gec-lec'));
   CREATE INDEX IF NOT EXISTS guests_created_at_idx ON guests (created_at DESC);
   CREATE INDEX IF NOT EXISTS guests_pass_status_idx ON guests (pass_status);
   CREATE TABLE IF NOT EXISTS settings (
@@ -334,7 +342,7 @@ function shapeGuest(r) {
   if (!r) return null;
   return {
     id: Number(r.id), reference: r.reference, username: r.username, name: r.name,
-    title: r.title, firstName: r.first_name, lastName: r.last_name, detailsNeeded: detailsNeeded(r),
+    title: r.title, firstName: r.first_name, lastName: r.last_name, detailsNeeded: detailsNeeded(r), signupLink: r.signup_link,
     email: r.email, phone: r.phone, avatar: r.avatar, createdAt: r.created_at, lastSignInAt: r.last_sign_in_at, signIns: r.sign_ins,
     passStatus: r.pass_status, passTicketId: r.pass_ticket_id, passAttendeeId: r.pass_attendee_id, passCode: r.pass_code,
     passError: r.pass_error, passIssuedAt: r.pass_issued_at, messageStatus: r.message_status, messageSentAt: r.message_sent_at,
@@ -636,6 +644,17 @@ module.exports = function midnightPartyRoutes() {
     if (!g) return fail(res, 409, "pass_issued", "Your pass is already issued in your name.");
     passLater(g.id);
     ok(res, { guest: shapeGuest(g) });
+  }));
+
+  // Which invitation link the guest came by: { link: "main" | "gec-lec" } → { guest }. The site sends
+  // "gec-lec" when the guest came by its /gec-lec link; it never sends them back to "main".
+  router.put("/midnightparty/me/link", ...guest, asyncHandler(async (req, res) => {
+    const link = clean(req.body?.link, 20);
+    if (!SIGNUP_LINKS.includes(link)) return fail(res, 400, "invalid_link", `link is one of: ${SIGNUP_LINKS.join(", ")}.`);
+    // Safe to send again: only a change is written (and logged).
+    const changed = await q1(`UPDATE guests SET signup_link = $2 WHERE id = $1 AND signup_link <> $2 RETURNING *`, [req.guestId, link]);
+    if (changed) console.log(`[midnightparty] ${changed.reference}: came by the ${link} link`);
+    ok(res, { guest: shapeGuest(changed || (await getGuest(req.guestId))) });
   }));
 
   // Issues the pass if it isn't out yet (waits for one already going out), then answers with the

@@ -66,6 +66,7 @@ Success: `{ "status": true, … }`. Failure: `{ "status": false, "error": "<code
 | `missing_code`, `kc_exchange_failed`, `kc_profile_failed` | 400, 502, 502 | KingsChat |
 | `missing_details` | 400 | `PATCH /me` without all of title, first name and last name |
 | `pass_issued` | 409 | `PATCH /me` after the pass is issued: KingsPass has it in that name |
+| `invalid_link` | 400 | `PUT /me/link` with a link other than `main` or `gec-lec` |
 | `internal_error` | 500 / 503 | The database (503: `MIDNIGHTPARTY_DATABASE_URL` isn't set and neither is `PCO_FN_DB_PASSWORD`) |
 
 ## Endpoints
@@ -77,17 +78,31 @@ Success: `{ "status": true, … }`. Failure: `{ "status": false, "error": "<code
 | `POST /midnightparty/auth/kingschat` | Above |
 | `GET /midnightparty/me` | `{ guest }` |
 | `PATCH /midnightparty/me` | `{ title, firstName, lastName }`, all three (title up to 40 characters, names up to 80; the site offers the Expo's titles). Saves the name the pass is issued in, issues the pass in the background, and answers `{ guest }`. Can be changed until the pass is issued |
+| `PUT /midnightparty/me/link` | `{ link: "main" \| "gec-lec" }`: the invitation link the guest came by (below). Answers `{ guest }`. Safe to send again |
 | `POST /midnightparty/pass` | Issues the guest's pass if it isn't out yet and they've given their name, then answers `{ guest }`. If a sign-in is already issuing it, this waits for that. A pass KingsPass refused is tried again; `guest.passError` says why it was refused. Safe to call again |
 
 The guest:
 
 ```json
 { "id": 1, "reference": "NJ-4K7Q2M", "username": "graceguest", "name": "Grace Adeyemi",
-  "title": "Pastor", "firstName": "Grace", "lastName": "Adeyemi", "detailsNeeded": false,
+  "title": "Pastor", "firstName": "Grace", "lastName": "Adeyemi", "detailsNeeded": false, "signupLink": "main",
   "email": "grace@example.com", "phone": "+234…", "avatar": "https://…", "createdAt": "…", "lastSignInAt": "…", "signIns": 2,
   "passStatus": "pending | issued | failed", "passTicketId": "2624", "passAttendeeId": "…", "passCode": "…", "passError": null, "passIssuedAt": "…",
   "messageStatus": "pending | sending | sent | failed | skipped", "messageSentAt": "…" }
 ```
+
+## The invitation links
+
+The site has two invitation links, and shows each guest the uniform for theirs:
+
+- `main`, the site's own address: Regional and Zonal Pastors and staff members, who wear the staff
+  costume. Every guest starts here, and guests from before links were recorded count as `main`.
+- `gec-lec`, the site's `/gec-lec`: GEC and LEC, who wear their own costume. The site remembers in
+  the browser that the guest opened that link, and sends `PUT /me/link { "link": "gec-lec" }` when
+  they open their pass, so a guest who first registered by the main link is moved over too. It
+  never sends them back to `main`.
+
+`guests.signup_link` keeps it.
 
 ## The pass and the message
 

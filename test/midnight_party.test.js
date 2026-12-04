@@ -24,6 +24,7 @@ const PROFILES = {
   "mary-code": { profile: { id: "kc-mary", user: { username: "maryj", name: "Mary Jane Okoro Ade", firstName: "Mary Jane", lastName: "Okoro Ade" } } },
   "uche-code": { profile: { id: "kc-uche", name: "Uche", username: "uche" } },
   "bola-code": { profile: { id: "kc-bola", name: "Bola Ige", username: "bola" } },
+  "esther-code": { profile: { id: "kc-esther", name: "Esther Udo", username: "esther" } },
 };
 const kcMessages = [];
 const kcSelf = "kc-project";
@@ -404,4 +405,32 @@ test("without MIDNIGHTPARTY_KC_MESSAGES=on, the pass is issued and no message is
   } finally {
     process.env.MIDNIGHTPARTY_KC_MESSAGES = "on";
   }
+});
+
+test("a guest came by the main link until the site says /gec-lec, and keeps it after", async () => {
+  const first = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "esther-code" } });
+  assert.equal(first.json.guest.signupLink, "main");
+  // Guests from before the column was there count as the main link's too.
+  assert.equal(grace.guest.signupLink, "main");
+  const token = first.json.accessToken;
+
+  assert.equal((await api("PUT", "/midnightparty/me/link", { body: { link: "gec-lec" } })).status, 401);
+  const bad = await api("PUT", "/midnightparty/me/link", { token, body: { link: "vip" } });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error, "invalid_link");
+  assert.equal((await row("kc-esther")).signup_link, "main");
+
+  const gec = await api("PUT", "/midnightparty/me/link", { token, body: { link: "gec-lec" } });
+  assert.equal(gec.status, 200);
+  assert.equal(gec.json.guest.signupLink, "gec-lec");
+  // Sent again (the site sends it each time the guest opens their pass): the same answer.
+  const again = await api("PUT", "/midnightparty/me/link", { token, body: { link: "gec-lec" } });
+  assert.equal(again.status, 200);
+  assert.equal(again.json.guest.signupLink, "gec-lec");
+  assert.equal(again.json.guest.reference, first.json.guest.reference);
+
+  // Signing in again doesn't change it.
+  const back = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "esther-code" } });
+  assert.equal(back.json.guest.signupLink, "gec-lec");
+  assert.equal((await api("GET", "/midnightparty/me", { token })).json.guest.signupLink, "gec-lec");
 });
