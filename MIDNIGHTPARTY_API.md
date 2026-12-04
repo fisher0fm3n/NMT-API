@@ -78,14 +78,14 @@ Success: `{ "status": true, … }`. Failure: `{ "status": false, "error": "<code
 | `POST /midnightparty/auth/kingschat` | Above |
 | `GET /midnightparty/me` | `{ guest }` |
 | `PATCH /midnightparty/me` | `{ title, firstName, lastName }`, all three (title up to 40 characters, names up to 80; the site offers the Expo's titles). Saves the name the pass is issued in, issues the pass in the background, and answers `{ guest }`. Can be changed until the pass is issued |
-| `PUT /midnightparty/me/link` | `{ link: "main" \| "gec-lec" }`: the invitation link the guest came by (below). Answers `{ guest }`. Safe to send again |
+| `PUT /midnightparty/me/link` | `{ link: "main" \| "gec-lec" }`: the invitation link the guest registered by (below). Only the first is kept; later calls answer the guest unchanged. Answers `{ guest }` |
 | `POST /midnightparty/pass` | Issues the guest's pass if it isn't out yet and they've given their name, then answers `{ guest }`. If a sign-in is already issuing it, this waits for that. A pass KingsPass refused is tried again; `guest.passError` says why it was refused. Safe to call again |
 
 The guest:
 
 ```json
 { "id": 1, "reference": "NJ-4K7Q2M", "username": "graceguest", "name": "Grace Adeyemi",
-  "title": "Pastor", "firstName": "Grace", "lastName": "Adeyemi", "detailsNeeded": false, "signupLink": "main",
+  "title": "Pastor", "firstName": "Grace", "lastName": "Adeyemi", "detailsNeeded": false, "signupLink": "main", "signupLinkRecorded": true,
   "email": "grace@example.com", "phone": "+234…", "avatar": "https://…", "createdAt": "…", "lastSignInAt": "…", "signIns": 2,
   "passStatus": "pending | issued | failed", "passTicketId": "2624", "passAttendeeId": "…", "passCode": "…", "passError": null, "passIssuedAt": "…",
   "messageStatus": "pending | sending | sent | failed | skipped", "messageSentAt": "…" }
@@ -96,13 +96,17 @@ The guest:
 The site has two invitation links, and shows each guest the uniform for theirs:
 
 - `main`, the site's own address: Regional and Zonal Pastors and staff members, who wear the staff
-  costume. Every guest starts here, and guests from before links were recorded count as `main`.
+  costume.
 - `gec-lec`, the site's `/gec-lec`: GEC and LEC, who wear their own costume. The site remembers in
-  the browser that the guest opened that link, and sends `PUT /me/link { "link": "gec-lec" }` when
-  they open their pass, so a guest who first registered by the main link is moved over too. It
-  never sends them back to `main`.
+  the browser that the guest opened that link.
 
-`guests.signup_link` keeps it.
+The first time the guest opens their pass, right after they register, the site sends
+`PUT /me/link` with the link they came by. That is recorded once (`signupLinkRecorded` turns true)
+and never changes after, whichever link the guest signs in by later. Until it's recorded,
+`signupLink` is `main`. Guests from before links were recorded have theirs recorded the next time
+they open their pass; any the site had already recorded as `gec-lec` keep it.
+
+`guests.signup_link` keeps the link, and `guests.signup_link_at` when it was recorded.
 
 ## The pass and the message
 

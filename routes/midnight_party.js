@@ -10,7 +10,8 @@
 //              message that tells them (sent once). As on the LoveWorld Expo, the pass is issued in
 //              the name the guest gives (title, first and last name: PATCH /midnightparty/me), so it
 //              waits until they have. signup_link records which of the site's two invitation links
-//              the guest came by ('main', or 'gec-lec' for GEC and LEC): the site shows each its uniform.
+//              the guest registered by ('main', or 'gec-lec' for GEC and LEC): the site shows each its
+//              uniform. It's recorded once (signup_link_at) and never changes after.
 //   settings   this service's own values (the token signing key when none is set)
 //
 // Auth: POST /midnightparty/auth/kingschat exchanges the KingsChat sign-in code (or a KingsChat
@@ -141,6 +142,11 @@ const SCHEMA = `
   -- Pastors and staff members) or 'gec-lec' (its /gec-lec link). Guests from before it was asked came
   -- by the main link.
   ALTER TABLE guests ADD COLUMN IF NOT EXISTS signup_link text NOT NULL DEFAULT 'main' CHECK (signup_link IN ('main', 'gec-lec'));
+  -- When the site recorded that link: the first time the guest opened their pass, right after they
+  -- registered. Until then they're shown the main link's uniform; once it's recorded it never changes.
+  ALTER TABLE guests ADD COLUMN IF NOT EXISTS signup_link_at timestamptz;
+  -- Guests the site had already recorded as GEC & LEC (before signup_link_at was kept) stay that way.
+  UPDATE guests SET signup_link_at = now() WHERE signup_link = 'gec-lec' AND signup_link_at IS NULL;
   CREATE INDEX IF NOT EXISTS guests_created_at_idx ON guests (created_at DESC);
   CREATE INDEX IF NOT EXISTS guests_pass_status_idx ON guests (pass_status);
   CREATE TABLE IF NOT EXISTS settings (
@@ -337,12 +343,16 @@ const newReference = () => `NJ-${Array.from({ length: 6 }, () => REF_ALPHABET[cr
 /** Whether the guest still has to give the name their pass is issued in (title, first and last name). */
 const detailsNeeded = (g) => !(g.title?.trim() && g.first_name?.trim() && g.last_name?.trim());
 
-/** The guest as the site gets them. detailsNeeded: their pass waits for their title and name. */
+/**
+ * The guest as the site gets them. detailsNeeded: their pass waits for their title and name.
+ * signupLinkRecorded: the invitation link they registered by is recorded, and won't change.
+ */
 function shapeGuest(r) {
   if (!r) return null;
   return {
     id: Number(r.id), reference: r.reference, username: r.username, name: r.name,
     title: r.title, firstName: r.first_name, lastName: r.last_name, detailsNeeded: detailsNeeded(r), signupLink: r.signup_link,
+    signupLinkRecorded: r.signup_link_at != null,
     email: r.email, phone: r.phone, avatar: r.avatar, createdAt: r.created_at, lastSignInAt: r.last_sign_in_at, signIns: r.sign_ins,
     passStatus: r.pass_status, passTicketId: r.pass_ticket_id, passAttendeeId: r.pass_attendee_id, passCode: r.pass_code,
     passError: r.pass_error, passIssuedAt: r.pass_issued_at, messageStatus: r.message_status, messageSentAt: r.message_sent_at,
@@ -646,15 +656,17 @@ module.exports = function midnightPartyRoutes() {
     ok(res, { guest: shapeGuest(g) });
   }));
 
-  // Which invitation link the guest came by: { link: "main" | "gec-lec" } → { guest }. The site sends
-  // "gec-lec" when the guest came by its /gec-lec link; it never sends them back to "main".
+  // Which invitation link the guest registered by: { link: "main" | "gec-lec" } → { guest }. The site
+  // sends it the first time the guest opens their pass. Only the first is kept: after that the link
+  // never changes, whichever link the guest signs in by later.
   router.put("/midnightparty/me/link", ...guest, asyncHandler(async (req, res) => {
     const link = clean(req.body?.link, 20);
     if (!SIGNUP_LINKS.includes(link)) return fail(res, 400, "invalid_link", `link is one of: ${SIGNUP_LINKS.join(", ")}.`);
-    // Safe to send again: only a change is written (and logged).
-    const changed = await q1(`UPDATE guests SET signup_link = $2 WHERE id = $1 AND signup_link <> $2 RETURNING *`, [req.guestId, link]);
-    if (changed) console.log(`[midnightparty] ${changed.reference}: came by the ${link} link`);
-    ok(res, { guest: shapeGuest(changed || (await getGuest(req.guestId))) });
+    const recorded = await q1(
+      `UPDATE guests SET signup_link = $2, signup_link_at = now() WHERE id = $1 AND signup_link_at IS NULL RETURNING *`,
+      [req.guestId, link]);
+    if (recorded) console.log(`[midnightparty] ${recorded.reference}: registered by the ${link} link`);
+    ok(res, { guest: shapeGuest(recorded || (await getGuest(req.guestId))) });
   }));
 
   // Issues the pass if it isn't out yet (waits for one already going out), then answers with the

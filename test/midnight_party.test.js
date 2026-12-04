@@ -25,6 +25,7 @@ const PROFILES = {
   "uche-code": { profile: { id: "kc-uche", name: "Uche", username: "uche" } },
   "bola-code": { profile: { id: "kc-bola", name: "Bola Ige", username: "bola" } },
   "esther-code": { profile: { id: "kc-esther", name: "Esther Udo", username: "esther" } },
+  "joy-code": { profile: { id: "kc-joy", name: "Joy Nwosu", username: "joy" } },
 };
 const kcMessages = [];
 const kcSelf = "kc-project";
@@ -407,10 +408,12 @@ test("without MIDNIGHTPARTY_KC_MESSAGES=on, the pass is issued and no message is
   }
 });
 
-test("a guest came by the main link until the site says /gec-lec, and keeps it after", async () => {
+test("the invitation link a guest registered by is recorded once and never changes", async () => {
   const first = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "esther-code" } });
+  // Not recorded yet: shown the main link's uniform until the site says which link it was.
   assert.equal(first.json.guest.signupLink, "main");
-  // Guests from before the column was there count as the main link's too.
+  assert.equal(first.json.guest.signupLinkRecorded, false);
+  // Guests from before the column was there count as the main link's too, and aren't recorded yet.
   assert.equal(grace.guest.signupLink, "main");
   const token = first.json.accessToken;
 
@@ -418,19 +421,30 @@ test("a guest came by the main link until the site says /gec-lec, and keeps it a
   const bad = await api("PUT", "/midnightparty/me/link", { token, body: { link: "vip" } });
   assert.equal(bad.status, 400);
   assert.equal(bad.json.error, "invalid_link");
-  assert.equal((await row("kc-esther")).signup_link, "main");
+  assert.equal((await row("kc-esther")).signup_link_at, null);
 
+  // Registered by /gec-lec.
   const gec = await api("PUT", "/midnightparty/me/link", { token, body: { link: "gec-lec" } });
   assert.equal(gec.status, 200);
   assert.equal(gec.json.guest.signupLink, "gec-lec");
-  // Sent again (the site sends it each time the guest opens their pass): the same answer.
-  const again = await api("PUT", "/midnightparty/me/link", { token, body: { link: "gec-lec" } });
-  assert.equal(again.status, 200);
-  assert.equal(again.json.guest.signupLink, "gec-lec");
-  assert.equal(again.json.guest.reference, first.json.guest.reference);
-
-  // Signing in again doesn't change it.
+  assert.equal(gec.json.guest.signupLinkRecorded, true);
+  assert.equal(gec.json.guest.reference, first.json.guest.reference);
+  // Later, by the main link: it stays GEC & LEC.
+  const main = await api("PUT", "/midnightparty/me/link", { token, body: { link: "main" } });
+  assert.equal(main.status, 200);
+  assert.equal(main.json.guest.signupLink, "gec-lec");
   const back = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "esther-code" } });
   assert.equal(back.json.guest.signupLink, "gec-lec");
   assert.equal((await api("GET", "/midnightparty/me", { token })).json.guest.signupLink, "gec-lec");
+
+  // Registered by the main link: opening /gec-lec later doesn't move them.
+  const joy = await api("POST", "/midnightparty/auth/kingschat", { body: { code: "joy-code" } });
+  const joyToken = joy.json.accessToken;
+  const joyMain = await api("PUT", "/midnightparty/me/link", { token: joyToken, body: { link: "main" } });
+  assert.equal(joyMain.json.guest.signupLink, "main");
+  assert.equal(joyMain.json.guest.signupLinkRecorded, true);
+  const joyGec = await api("PUT", "/midnightparty/me/link", { token: joyToken, body: { link: "gec-lec" } });
+  assert.equal(joyGec.status, 200);
+  assert.equal(joyGec.json.guest.signupLink, "main");
+  assert.equal((await row("kc-joy")).signup_link, "main");
 });
